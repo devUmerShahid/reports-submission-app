@@ -1,15 +1,34 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import Papa from "papaparse";
 //import * as XLSX from "xlsx";
 import * as pdfjsLib from "pdfjs-dist";
 import pdfjsWorker from "pdfjs-dist/build/pdf.worker?url";
 
+import {collection, addDoc, getDocs} from 'firebase/firestore';
+import { db } from "../firebase";
 //  Configure PDF worker
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker;
 
 
 function Upload({ onSubmit }) {
+  const navigate = useNavigate();
   const [file, setFile] = useState(null);
+
+  const [existingReports, setExistingReports] = useState([]);
+
+  useEffect(() => {
+    const fetchTeports= async() =>{
+      const colRef= collection(db, 'reports');
+      const snapshot= await getDocs(colRef);
+      const reports= snapshot.docs.map(doc=>({
+        id: doc.id,
+        ...doc.data(),
+      }));
+      setExistingReports(reports);
+    };
+    fetchTeports();
+  },[]);
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -19,12 +38,6 @@ function Upload({ onSubmit }) {
     }
 
     const fileType = file.name.split(".").pop().toLowerCase();
-
-    // if (fileType === "csv") {
-    //   parseCSV(file);
-    // } else if (fileType === "xlsx" || fileType === "xls") {
-    //   parseExcel(file);
-    // } else 
       if (fileType === "pdf") {
       parsePDF(file);
     } else {
@@ -32,40 +45,7 @@ function Upload({ onSubmit }) {
     }
   };
 
-  // Parse CSV
-  // const parseCSV = (file) => {
-  //   Papa.parse(file, {
-  //     header: true,
-  //     complete: (result) => {
-  //       console.log("CSV Data:", result.data);
-  //       localStorage.setItem("reportData", JSON.stringify(result.data));
-  //       localStorage.setItem("uploadedFileName", file.name);
-  //       onSubmit();
-  //     },
-  //   });
-  // };
-
-  // Parse Excel
-  // const parseExcel = (file) => {
-  //   const reader = new FileReader();
-  //   reader.onload = (e) => {
-  //     const data = new Uint8Array(e.target.result);
-  //     const workbook = XLSX.read(data, { type: "array" });
-  //     const sheetName = workbook.SheetNames[0];
-  //     const worksheet = workbook.Sheets[sheetName];
-  //     const jsonData = XLSX.utils.sheet_to_json(worksheet);
-
-  //     console.log("Excel Data:", jsonData);
-  //     localStorage.setItem("reportData", JSON.stringify(jsonData));
-  //     localStorage.setItem("uploadedFileName", file.name);
-  //     onSubmit();
-  //   };
-  //   reader.readAsArrayBuffer(file);
-  // };
-
-  // Parse PDF
-  // inside Upload.jsx
-// Parse PDF
+//Parse PDF
 const parsePDF = async (file) => {
   const arrayBuffer = await file.arrayBuffer();
   const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
@@ -80,71 +60,71 @@ const parsePDF = async (file) => {
 
   console.log("Raw PDF text:", extractedText);
 
-  //  Regex: (index) (description) (elapsed time) (status)
-  // Example: 1   navigateToUrl(...) ... 0.125s PASSED
-  const stepRegex = /(\d+)\s+(.+?)\s+([\d.]+s)\s+(PASSED|FAILED)/g;
+  // Keep only the steps section after "Details"
+  const startIndex = extractedText.indexOf("Details");
+  const relevantText =
+    startIndex !== -1 ? extractedText.slice(startIndex) : extractedText;
+  // Match entire blocks: index ... elapsed ... PASSED|FAILED
+  const stepRegex =
+    /(\d+)\s+([\s\S]*?)([\d.]+s)\s+(PASSED|FAILED)/g;
+
   const reportData = [];
   let match;
-  let counter = 1;
 
-  while ((match = stepRegex.exec(extractedText)) !== null) {
+  while ((match = stepRegex.exec(relevantText)) !== null) {
+    const index = match[1];
+    const block = match[2].trim(); // contains Case + Details
+    const elapsed = match[3];
+    const status = match[4];
+    // Extract Case = first function-like or command-like thing
+    const caseMatch = block.match(/[a-zA-Z]+\([^)]*\)/);
+    const caseText = caseMatch ? caseMatch[0] : block.split(" ")[0];
+    // Everything else = Details (don’t split further!)
+    const details = caseMatch
+      ? block.substring(block.indexOf(caseMatch[0]) + caseMatch[0].length).trim()
+      : block;
+
     reportData.push({
-      "Test Case": `TC-${counter.toString().padStart(3, "0")}`,
-      Description: match[2].trim(),
-      Elapsed: match[3],
-      Status: match[4],
-      Reason: match[4] === "FAILED" ? "Check details in PDF" : "",
+      "#": index,
+      Case: caseText,
+      Details: details,
+      Elapsed: elapsed,
+      Status: status,
     });
-    counter++;
   }
 
   console.log("Parsed PDF data:", reportData);
 
-  localStorage.setItem("reportData", JSON.stringify(reportData));
-  localStorage.setItem("uploadedFileName", file.name);
+  try {
+  const colRef = collection(db, "reports");
+  const docRef = await addDoc(colRef, {
+    fileName: file.name,
+    createdAt: new Date(),
+    data: reportData,
+  });
+  console.log("Report Saved with ID:", docRef.id);
+  // Redirect to report page with ID
+  navigate('/report/${docRef.id}');
+  //window.location.href = `/report/${docRef.id}`;
+} catch (err) {
+  console.error("Error saving report", err);
+}
+  // try{
+  //   const colRef= collection(db, 'reports');
+  //   await addDoc(colRef, {fileName:file.name, createdAt: new Date(), data:reportData});
+  //   console.log("Report Saved");
+  // }catch(err){
+  //   console.error("Error to Saving", err);
+  // }
+
   onSubmit();
 };
 
-
-  // const parsePDF = async (file) => {
-  //   const arrayBuffer = await file.arrayBuffer();
-  //   const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-
-  //   let extractedText = "";
-  //   for (let i = 1; i <= pdf.numPages; i++) {
-  //     const page = await pdf.getPage(i);
-  //     const textContent = await page.getTextContent();
-  //     const pageText = textContent.items.map((it) => it.str).join(" ");
-  //     extractedText += pageText + "\n";
-  //   }
-
-  //   console.log("Raw PDF text:", extractedText);
-
-  //   // Regex to find test steps like:
-  //   // 1   openBrowser("") .... PASSED
-  //   const stepRegex = /(\d+)\s+(.+?)\s+(PASSED|FAILED)/g;
-  //   const reportData = [];
-  //   let match;
-  //   let counter = 1;
-
-  //   while ((match = stepRegex.exec(extractedText)) !== null) {
-  //     reportData.push({
-  //       "Test Case": `TC-${counter.toString().padStart(3, "0")}`,
-  //       Description: match[2].trim(),
-  //       Status: match[3],
-  //       Reason: match[3] === "FAILED" ? "Check details in PDF" : "",
-  //     });
-  //     counter++;
-  //   }
-
-  //   console.log("Parsed PDF data:", reportData);
-
-  //   localStorage.setItem("reportData", JSON.stringify(reportData));
-  //   onSubmit();
-  // };
-
   return (
-    <div className="border-1 p-10 shadow-xl rounded-md flex flex-col items-center space-y-4 bg-sky-50">
+    <div className="flex flex-col items-center space-y-4 h-dvh justify-top margin-top-10">
+    <div className="flex flex-col items-center space-y-4  p-15 w-120 h-80 rounded-md ">
+      <h1 className="font-serif text-sky-500 text-3xl">uExel</h1>
+      
       <h2 className="font-mono text-2xl font-bold">Upload Test Report</h2>
 
       <form onSubmit={handleSubmit} className="flex flex-col space-y-4 items-center">
@@ -157,13 +137,37 @@ const parsePDF = async (file) => {
 
         <button
           type="submit"
-          className="p-4 w-44 bg-green-600 rounded-md text-white text-base font-medium"
+          className="p-4 w-44 bg-sky-500 rounded-md text-white text-base font-medium"
         >
           Submit
         </button>
       </form>
+
+      <div className="flex flex-col items-center space-y-4  p-15 w-120 h-80 rounded-md ">
+  <h3 className="font-mono text-2xl font-bold ">View All Reports</h3>
+  {existingReports.length === 0 ? (
+    <p className="text-gray-500">No reports found.</p>
+  ) : (
+    <ul className="space-y-2">
+      {existingReports.map((report) => (
+        <li
+          key={report.id}
+          className="flex justify-between items-center border rounded-md p-2 bg-white shadow"
+        >
+          <span>{report.fileName || "Unnamed Report"}</span>
+          <button
+            onClick={() => navigate(`/report/${report.id}`)}
+            className="px-3 py-1 bg-sky-500 text-white rounded hover:bg-sky-600"
+          >
+            View
+          </button>
+        </li>
+      ))}
+    </ul>
+  )}
+</div>
+    </div>
     </div>
   );
 }
-
 export default Upload;
